@@ -1,44 +1,27 @@
-// --- Spyne EDET Loader ---
-// Loads and applies the Enterprise DomElementTemplate module from registry if available.
-
-// --- Spyne EDET Loader ---
-// Loads enterprise DomElementTemplate if user has edet in registry.
+// --- Spyne EDET Loader — DEPRECATED (no-op) ---
+//
+// This loader belonged to the FIRST generation of the EDET mechanism, where
+// the artifact was the ENTIRE dom-element-template.js file executed as a
+// CommonJS module and swapped into the webpack module cache. It had two fatal
+// mismatches with the current pipeline:
+//
+//   1. It decoded with atob() only — but the edet claim is base64(gzip(...)),
+//      so it always handed gzip bytes to new Function (SyntaxError). This was
+//      the "archive won't open" failure.
+//   2. Even gunzipped, the payload is now a single bare METHOD
+//      (formatTemplateForProxyData), not a module exporting DomElementTemplate,
+//      so the module-cache swap could never match.
+//
+// The one live delivery path is: token `edet` claim -> registry ->
+// @spynejs/cms plugin authLocal$AddEdetMethod (atob -> gunzip ->
+// `function ${s}` -> new Function) -> SpyneAppProperties.setCMSProxyMethod().
+// Builds that compile the enterprise block in prefer their own copy and need
+// no delivery at all.
+//
+// Kept as a no-op so any stale require() keeps working. Remove freely.
 
 async function loadEDET() {
-  try {
-    const res = await fetch("http://localhost:52931/registry/all"); // or /registry/lookup?dir=...
-    if (!res.ok) return console.warn("⚠️ EDET: Failed to fetch registry info.");
-    const registry = await res.json();
-
-    const codeEncoded = registry.user?.edet;
-    if (!codeEncoded) {
-      //console.log("🧩 No EDET code stored in registry.");
-      return;
-    }
-
-    const edetCode = atob(codeEncoded); // base64 decode in browser
-
-    const cache = __webpack_require__.c;
-    const entry = Object.entries(cache).find(([id]) =>
-        /dom-element-template\.js$/.test(id)
-    );
-    if (!entry) {
-      console.warn("⚠️ EDET: DomElementTemplate module not found in cache.");
-      return;
-    }
-
-    const [moduleId] = entry;
-    const enterpriseModule = { exports: {} };
-    const loaderFn = new Function("module", "exports", "require", edetCode);
-    loaderFn(enterpriseModule, enterpriseModule.exports, __webpack_require__);
-
-    if (enterpriseModule.exports?.DomElementTemplate) {
-      cache[moduleId] = enterpriseModule;
-      //console.log("✅ EDET loaded and swapped successfully.");
-    }
-  } catch (err) {
-    console.error("❌ Failed to load EDET:", err);
-  }
+  // no-op: superseded by the @spynejs/cms plugin's setCMSProxyMethod path
 }
 
-module.exports = { loadEDET }
+module.exports = { loadEDET };

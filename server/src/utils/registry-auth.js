@@ -80,6 +80,17 @@ function writeRegistry(obj) {
   }
 }
 
+// Recomputes the tamper-evidence checksum written by updateRegistryUser and
+// compares it against the stored value. Returns false for a missing user
+// block, a missing checksum, or any mismatch (i.e., the registry file was
+// edited by hand or by another process since the last verified login).
+function verifyUserChecksum(registry) {
+  const user = registry && registry.user;
+  if (!user || !user.checksum) return false;
+  const expected = obscurePlain(`${user.email}:${user.edet}:${user.code}`);
+  return user.checksum === expected;
+}
+
 function updateRegistryUser({ name, role, sub, email, picture, edet, tokenExp }) {
   const registry = readRegistry();
   const roleCode = ROLE_TO_CODE[role] || ROLE_TO_CODE.free;
@@ -127,13 +138,13 @@ async function getPublicKey() {
 /**
  * /auth/callback
  * Receives token, verifies, updates registry user block.
+ *
+ * Expected transport format (what the sign-token Lambda emits):
+ *   base64url( gzip( compact RS256 JWT ) )
+ * The `edet` claim inside the payload is separately base64(gzip(method)) and
+ * is stored in the registry UNTOUCHED — decoding it is the @spynejs/cms
+ * plugin's job (authLocal$AddEdetMethod).
  */
-/**
- * /auth/callback
- * Receives token, verifies, updates registry user block.
- */
-
-
 async function authCallbackHandler(req, res) {
   //let token = req.query.token || (req.body && req.body.token);
   let token = req.body?.token || req.query?.token;
@@ -173,7 +184,11 @@ async function authCallbackHandler(req, res) {
         return res.status(400).send("Invalid gzip token data.");
       }
     } else {
-      console.log("⚠️ Token not gzipped1; treating as plain JWT.");
+      // No gzip magic bytes: the decoded buffer is treated as a base64-wrapped
+      // plain JWT. NOTE: a RAW compact JWT posted directly (eyJ...) does not
+      // survive this path — step 2 base64-decodes it into garbage first. The
+      // Lambda always gzips, so this branch exists only for hand-made tokens.
+      console.log("⚠️ Token not gzipped; treating as base64-wrapped plain JWT.");
       token = buf.toString("utf8");
     }
 
@@ -231,17 +246,21 @@ function authStatusHandler(req, res) {
   const registry = readRegistry();
   if (!registry.user) return res.json({ isAuthenticated: false });
 
+  // tamper-evidence: a user block whose checksum no longer matches was edited
+  // outside the verified /auth/callback path — treat as not authenticated.
+  if (!verifyUserChecksum(registry)) {
+    return res.json({ isAuthenticated: false, tampered: true });
+  }
+
   let role = "unknown";
   try {
     const codePlain = revealObscure(registry.user.code);
     role = CODE_TO_ROLE[String(codePlain)] || "unknown";
   } catch (e) {}
 
-  let hint = "";
-  try {
-    const namePlain = revealObscure(registry.user.name);
-    hint = (namePlain || "").split(" ")[0] || "";
-  } catch (e) {}
+  // name is stored PLAIN in updateRegistryUser — only code and checksum are
+  // obscured — so read it directly (revealObscure here produced XOR garbage).
+  const hint = (registry.user.name || "").split(" ")[0] || "";
 
   const resp = {
     isAuthenticated: true,
@@ -270,5 +289,6 @@ module.exports = {
   writeRegistry,
   revealObscure,
   obscurePlain,
+  verifyUserChecksum,
   CODE_TO_ROLE
 };
