@@ -610,7 +610,9 @@ const checkToStartRegistryServer = async (port = DEFAULT_PORT, host = DEFAULT_HO
   if (process.env.SPYNE_REGISTRY_TAKEOVER !== '0' && (host === 'localhost' || host === '127.0.0.1')) {
     try {
       const { execSync } = require('child_process');
-      const pids = execSync(`lsof -ti :${port}`, { encoding: 'utf8' })
+      // -sTCP:LISTEN: kill ONLY the listener — a bare `lsof -ti :port` also
+      // lists processes merely CONNECTED to the port (browsers, other tools).
+      const pids = execSync(`lsof -ti tcp:${port} -sTCP:LISTEN`, { encoding: 'utf8' })
         .split('\n')
         .filter(Boolean)
         .map(Number)
