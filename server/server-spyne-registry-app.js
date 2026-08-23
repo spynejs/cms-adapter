@@ -26,6 +26,10 @@ const DEFAULT_PORT = 52931;
 let _registryPort = DEFAULT_PORT;
 let _registryHost = DEFAULT_HOST;
 
+const PKG_VERSION = require('../package.json').version;
+const STARTED_AT = Date.now();
+const REGISTRY_HEALTH_TIMEOUT_MS = 750;
+
 class ServerSpyneRegistryApp {
   constructor(serverOptions = {}, autoStart = false) {
     this.host = serverOptions.host || DEFAULT_HOST;
@@ -81,6 +85,19 @@ class ServerSpyneRegistryApp {
     // Core API routes
     this.app.get('/registry/all', this.getAllEntries);
     this.app.get('/registry/lookup', this.getEntryByDir); // ?dir=<path>
+
+    // Identity/health — lets boot-time port checks distinguish a live, current
+    // registry from a stale orphan or a port squatter (the silent blank-app bug).
+    this.app.get('/registry/health', (req, res) => {
+      res.json({
+        ok: true,
+        service: 'spyne-registry',
+        version: PKG_VERSION,
+        pid: process.pid,
+        startedAt: STARTED_AT,
+        uptimeMs: Date.now() - STARTED_AT,
+      });
+    });
    // this.app.get('/auth/callback', this.appVerifyToken);
 
     this.app.post('/registry/register', this.registerEntry);
@@ -336,7 +353,7 @@ class ServerSpyneRegistryApp {
   }
 
 
-  getEntryByDir(req, res) {
+  async getEntryByDir(req, res) {
 
 
     try {
@@ -345,7 +362,11 @@ class ServerSpyneRegistryApp {
       const dir = req.query.dir;
       if (!dir) return res.status(400).json({ error: "Missing ?dir parameter" });
 
-      const entry = this.registry.get(dir);
+      // Liveness on read: only serve services whose adapter process still
+      // answers its port. A dead entry misleads clients into a dead data
+      // plane; a live one is authoritative regardless of age (long-open
+      // apps are normal — never pruned while their dev server runs).
+      const entry = await this.registry.pruneDeadServices(dir);
       if (!entry) return res.status(404).json({ error: "Entry not found" });
 
       // 🔐 Load full registry for user info
@@ -525,29 +546,88 @@ class ServerSpyneRegistryApp {
  * - Checks if the port is already in use.
  * - If not, starts it in the current process.
  */
-const checkToStartRegistryServer = async (port = DEFAULT_PORT, host = DEFAULT_HOST) => {
-  return new Promise((resolve) => {
-    const socket = new net.Socket();
-
-    const onConnected = () => {
-      socket.destroy();
-      //console.log(`🧩 Spyne Registry already running at http://${host}:${port}`);
-      resolve(true);
-    };
-
-    const onError = () => {
-     //console.log('🧩 No active Spyne Registry found, starting in current process...');
-      const server = new ServerSpyneRegistryApp({ host, port });
-      server.startServer();
-      resolve(true);
-    };
-
-    socket.setTimeout(500);
-    socket.once('connect', onConnected);
-    socket.once('error', onError);
-    socket.once('timeout', onError);
-    socket.connect(port, host);
+/**
+ * Identity probe: is the listener on host:port a current spyne-registry?
+ * Resolves to the health payload, {stale: true} when something answers but
+ * is not a current registry (orphaned old registry or port squatter), or
+ * null when nothing is listening.
+ */
+const probeRegistryHealth = (port = DEFAULT_PORT, host = DEFAULT_HOST) =>
+  new Promise((resolve) => {
+    const http = require('http');
+    const req = http.get(
+      { host, port, path: '/registry/health', timeout: REGISTRY_HEALTH_TIMEOUT_MS },
+      (res) => {
+        let body = '';
+        res.on('data', (c) => (body += c));
+        res.on('end', () => {
+          try {
+            const info = JSON.parse(body);
+            resolve(info && info.service === 'spyne-registry' ? info : { stale: true });
+          } catch {
+            resolve({ stale: true });
+          }
+        });
+      },
+    );
+    req.on('timeout', () => { req.destroy(); resolve({ stale: true }); });
+    req.on('error', () => resolve(null));
   });
+
+const checkToStartRegistryServer = async (port = DEFAULT_PORT, host = DEFAULT_HOST) => {
+  const startFresh = () => {
+    const server = new ServerSpyneRegistryApp({ host, port });
+    server.startServer();
+    return server;
+  };
+
+  const health = await probeRegistryHealth(port, host);
+
+  // Nothing on the port — start the registry in the current process.
+  if (health === null) return startFresh();
+
+  // A live, current registry — reuse it.
+  if (health.ok && !health.stale) {
+    if (health.version !== PKG_VERSION) {
+      console.warn(
+        `🧩 Spyne Registry on :${port} is v${health.version} (this adapter is v${PKG_VERSION}). ` +
+        `Reusing it; kill PID ${health.pid} to hand ownership to this version.`,
+      );
+    }
+    return true;
+  }
+
+  // The port is held by something that is NOT a current registry — an orphaned
+  // registry from a dead dev server, or a squatter. This is the exact state
+  // that makes every dev app render blank with no errors. Say so, and take the
+  // port over unless explicitly disabled.
+  console.warn(
+    `⚠️ Port :${port} is held by a process that does not answer /registry/health — ` +
+    `almost certainly a stale registry from a dead dev server. ` +
+    `Apps will render BLANK until it is replaced.`,
+  );
+
+  if (process.env.SPYNE_REGISTRY_TAKEOVER !== '0' && (host === 'localhost' || host === '127.0.0.1')) {
+    try {
+      const { execSync } = require('child_process');
+      const pids = execSync(`lsof -ti :${port}`, { encoding: 'utf8' })
+        .split('\n')
+        .filter(Boolean)
+        .map(Number)
+        .filter((pid) => pid !== process.pid);
+      pids.forEach((pid) => { try { process.kill(pid); } catch {} });
+      console.warn(`🧩 Stale process(es) ${pids.join(', ')} terminated; starting a fresh Spyne Registry.`);
+      await new Promise((r) => setTimeout(r, 300));
+      return startFresh();
+    } catch (err) {
+      console.warn(
+        `⚠️ Takeover failed (${err.message}). Free the port manually: lsof -ti :${port} | xargs kill`,
+      );
+    }
+  } else {
+    console.warn(`   Takeover disabled — free the port manually: lsof -ti :${port} | xargs kill`);
+  }
+  return true; // legacy behavior: defer to the existing listener rather than crash the dev server
 };
 
 const SpyneRegistryServerInfo = {
@@ -556,7 +636,7 @@ const SpyneRegistryServerInfo = {
 
 }
 
-module.exports = { ServerSpyneRegistryApp, checkToStartRegistryServer, SpyneRegistryServerInfo };
+module.exports = { ServerSpyneRegistryApp, checkToStartRegistryServer, probeRegistryHealth, SpyneRegistryServerInfo };
 
 // ------------------------------------------
 // CLI start (if this file is executed directly)

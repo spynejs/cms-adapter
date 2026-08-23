@@ -14,6 +14,7 @@ class SpyneRegistry {
   _resolveRegistryFile() {
     // 1. Environment override
     if (process.env.SPYNE_REGISTRY_PATH) {
+      this._ensureFile(process.env.SPYNE_REGISTRY_PATH);
       return process.env.SPYNE_REGISTRY_PATH;
     }
 
@@ -116,32 +117,74 @@ class SpyneRegistry {
     //console.log(`🧩 Registered ${type} server for ${dir} → ${host}:${port}`);
   }
 
+  // -----------------------------
+  //  LIVENESS
+  // -----------------------------
+
   /**
-   * Optionally start the registry server process if not running.
-   * This can spawn the spyne-registry Express app.
+   * TCP probe: does anything answer on host:port? Results cached briefly so
+   * repeated lookups don't spam connections.
    */
-  ensureRegistryServerStarted() {
-    const net = require('net');
-    const { spawn } = require('child_process');
-    const REGISTRY_PORT = 52931;
-
+  static portAlive(port, host = 'localhost') {
+    const key = `${host}:${port}`;
+    const cached = SpyneRegistry._probeCache.get(key);
+    if (cached && Date.now() - cached.at < SpyneRegistry.PROBE_CACHE_MS) {
+      return Promise.resolve(cached.alive);
+    }
     return new Promise((resolve) => {
-      const client = net.createConnection({ port: REGISTRY_PORT }, () => {
-        client.end();
-        resolve(true);
-      });
-
-      client.on('error', () => {
-        console.log('🧩 Starting Spyne Registry server...');
-        const proc = spawn('node', ['server-spyne-registry.js'], {
-          detached: true,
-          stdio: 'ignore',
-        });
-        proc.unref();
-        setTimeout(() => resolve(true), 500);
-      });
+      const net = require('net');
+      const done = (alive) => {
+        SpyneRegistry._probeCache.set(key, { alive, at: Date.now() });
+        resolve(alive);
+      };
+      const s = net.createConnection({ port, host, timeout: 150 });
+      s.once('connect', () => { s.destroy(); done(true); });
+      s.once('error', () => done(false));
+      s.once('timeout', () => { s.destroy(); done(false); });
     });
   }
+
+  /**
+   * Liveness on read: probe each of a dir entry's service records (objects
+   * carrying a numeric port) and drop the ones whose process no longer
+   * answers. Entries are NEVER dropped by age — multiple apps stay open
+   * concurrently for days and a live adapter port is authoritative for its
+   * app's data directory and snapshots. Returns the surviving entry, or
+   * null when the dir is unknown or no live services remain.
+   */
+  async pruneDeadServices(dir) {
+    const entry = this.registry[dir];
+    if (!entry) return null;
+
+    const serviceKeys = Object.keys(entry).filter(
+      (k) => entry[k] && typeof entry[k] === 'object' && Number.isInteger(entry[k].port),
+    );
+    if (!serviceKeys.length) return entry; // nothing probeable — serve as-is
+
+    let pruned = false;
+    for (const key of serviceKeys) {
+      const { port, host = 'localhost' } = entry[key];
+      if (!(await SpyneRegistry.portAlive(port, host))) {
+        console.warn(`🧹 Pruning dead ${key} entry for ${dir} (port ${port} not answering).`);
+        delete entry[key];
+        pruned = true;
+      }
+    }
+
+    const liveServices = Object.keys(entry).filter(
+      (k) => entry[k] && typeof entry[k] === 'object' && Number.isInteger(entry[k].port),
+    );
+    if (!liveServices.length) {
+      delete this.registry[dir];
+      this._writeRegistryFile();
+      return null; // next boot of that app re-registers cleanly
+    }
+    if (pruned) this._writeRegistryFile();
+    return entry;
+  }
 }
+
+SpyneRegistry._probeCache = new Map();
+SpyneRegistry.PROBE_CACHE_MS = 5000;
 
 module.exports = SpyneRegistry;
