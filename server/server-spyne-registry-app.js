@@ -10,6 +10,7 @@ const bodyParser = require("body-parser");
 const zlib = require('zlib'); // For gzip decompression
 
 const SpyneRegistry = require('./src/spyne-registry');
+const {mountMockEndpoint} = require('./src/utils/mock-endpoint');
 
 const {
   authCallbackHandler,
@@ -111,6 +112,13 @@ class ServerSpyneRegistryApp {
     this.app.post('/auth/clear/premium', this.clearUserPremiumRole.bind(this));
 
     this.app.delete('/registry/remove', this.deleteEntry);
+
+    /**
+     * Development mock API. The registry port is fixed, so this is the URL an
+     * application can reference without resolving its per-app CMS port.
+     * Must precede the 404 catch-all below.
+     */
+    mountMockEndpoint(this.app);
 
 
     // Generic 404 handler

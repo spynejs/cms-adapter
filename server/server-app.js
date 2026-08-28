@@ -16,6 +16,7 @@ const express = require('express');
 const mustacheExpress = require('mustache-express');
 const {SnapshotsManager} = require('./src/snapshots-manager');
 const {SnapshotsContainerView} = require('./dom-renders/snapshots-container-view');
+const {mountMockEndpoint} = require('./src/utils/mock-endpoint');
 //cms.log("RAMDA TEST IS ");
 
 let _app = express();
@@ -74,35 +75,7 @@ class ServerApp{
     _app.get("/revert/:snapshotId", this.appPostRevertDataBySnapshotId);
     _app.post('/update', this.appPostUpdateDataFiles);
 
-    _app.all('/mock/*path', express.json({ limit: '25mb' }), (req, res) => {
-      const fail = req.query.fail === 'true'
-      const delay = Number(req.query.delay || 0)
-
-      const respond = () => {
-        if (fail) {
-          return res.status(500).json({
-            ok: false,
-            mock: true,
-            error: 'Simulated mock failure',
-            method: req.method,
-            path: req.params.path
-          })
-        }
-
-        res.json({
-          ok: true,
-          mock: true,
-          method: req.method,
-          path: req.params.path,
-          query: req.query,
-          headers: req.headers,
-          received: req.body ?? null,
-          timestamp: Date.now()
-        })
-      }
-
-      delay > 0 ? setTimeout(respond, delay) : respond()
-    })
+    mountMockEndpoint(_app);
 
 
 

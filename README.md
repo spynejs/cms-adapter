@@ -140,10 +140,42 @@ The CMS Adapter includes support for **mock API paths** to enable local testing 
 Using the `mock/*path` convention, applications can:
 
 - Simulate API responses locally
-- Route fetch requests to JSON files on disk
-- Test CMS-driven updates without a real backend
+- Exercise a real fetch round-trip before a backend exists
+- Test error and latency handling without a real service
 
 This is especially useful when developing applications that will later integrate with real services.
+
+### Where to point
+
+The mock is mounted on both adapter servers:
+
+| Server | Port | Use |
+|---|---|---|
+| Registry | `52931` (fixed) | Recommended. A stable URL an application can reference. |
+| CMS app server | assigned per app | Same-origin with the CMS, but the port varies by application. |
+
+Prefer the registry: `http://localhost:52931/mock/<path>`. The CMS app server's
+port is assigned per application and changes between installs, so referencing it
+directly leaves a URL that stops resolving.
+
+### Behavior
+
+Any method is accepted. The response echoes the request back:
+
+```
+POST http://localhost:52931/mock/contact
+{ "name": "Ada", "email": "ada@example.com", "message": "hello" }
+
+200 { "ok": true, "mock": true, "method": "POST", "path": "contact",
+      "query": {}, "headers": {...}, "received": {...}, "timestamp": 1699999999 }
+```
+
+Two query parameters drive the failure paths:
+
+- `?fail=true` — responds `500` with `{ ok: false, error: "Simulated mock failure" }`
+- `?delay=800` — sends the same response after 800ms
+
+Both can be combined to test a slow failure.
 
 ---
 
