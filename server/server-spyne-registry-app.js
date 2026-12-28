@@ -640,10 +640,13 @@ const checkToStartRegistryServer = async (port = DEFAULT_PORT, host = DEFAULT_HO
   return true; // legacy behavior: defer to the existing listener rather than crash the dev server
 };
 
+// Read when asked, not when this file loads, so the startup banner prints the
+// registry's real address. "registerPort" was the only name before and the
+// banner read "registryPort", so it always printed the default; both names work.
 const SpyneRegistryServerInfo = {
-  registryHost : _registryHost,
-  registerPort : _registryPort
-
+  get registryHost() { return _registryHost; },
+  get registryPort() { return _registryPort; },
+  get registerPort() { return _registryPort; }
 }
 
 module.exports = { ServerSpyneRegistryApp, checkToStartRegistryServer, probeRegistryHealth, SpyneRegistryServerInfo };
