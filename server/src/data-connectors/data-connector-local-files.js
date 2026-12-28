@@ -309,10 +309,10 @@ class DataConnectorLocalFiles extends DataConnector {
   }
 
 
- async updateData(filePath, fileName, fileStr){
+ async updateData(filePath, fileName, fileStr, sourceFileStr){
 
-    // conform to string if object
-    const updatedFileStr = StringUtils.setObjectToString(fileStr);
+    // conform to string if object, laid out like the file it replaces
+    const updatedFileStr = StringUtils.setObjectToStringLikeSource(fileStr, sourceFileStr);
 
    const lastChar = filePath.substr(-1); // Selects the last character
    if (lastChar !== '/') {         // If the last character is not a slash
@@ -410,7 +410,7 @@ class DataConnectorLocalFiles extends DataConnector {
         let fileDataDirectory = dataDirectory !== undefined ? StringUtils.conformTrailingSlash(dataDirectory) : StringUtils.conformTrailingSlash(_dataPath);
         const {readFile} = await this.createDataSnapshot(fileDataDirectory, fileName);
         //const fileToSend = DataConnectorLocalFiles.mergeDataUpdate(fileStr, readFile);
-        const updateData =   await this.updateData(fileDataDirectory, fileName, fileStr);
+        const updateData =   await this.updateData(fileDataDirectory, fileName, fileStr, readFile);
         //console.log("UPDATE DATA1 ", {fileDataDirectory, fileName, fileStr, updateData})
         await this.pruneSnapshots(fileName);
         filesUpdated.push(fileName);
