@@ -83,11 +83,11 @@ class ServerApp{
 
   stopServer(){
     const onServerClosed = ()=>console.log("SPYNE CMS SERVER CLOSED");
-    process.on("SIGTERM", ()=>{
-        if (this._server){
-          this._server.close(onServerClosed);
-        }
-    })
+    // Close now. This used to wait for a SIGTERM, so the port stayed open
+    // after the caller asked for a stop and the process could not exit.
+    if (this._server){
+      this._server.close(onServerClosed);
+    }
   }
 
 
