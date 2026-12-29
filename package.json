@@ -38,7 +38,7 @@
     "init": "npm install && npm i -D mocha-loader --force",
     "build:tailwind": "NODE_ENV=production tailwind build -c tailwind.config.js -i src/scss/03-components/placeholder-app/placeholder-app-input.css -o src/scss/03-components/placeholder-app/placeholder-app-tailwind.css",
     "build:tailwindServer": "NODE_ENV=production npx tailwind build -c tailwind.server-config.js -i server/input.css -o server/public/css/tailwind.css",
-    "test": "node --test server-tests/**/*.js"
+    "test": "node --test \"server-tests/*.test.js\""
   },
   "dependencies": {
     "chmodr": "^1.2.0",
