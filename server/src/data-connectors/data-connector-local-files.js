@@ -48,6 +48,65 @@ class DataConnectorLocalFiles extends DataConnector {
 
   }
 
+  /**
+   * A name that stays inside the folder it is joined to: no path separator,
+   * no "..", not empty, and not a dot file. Every file name and snapshot id
+   * that arrives in a request passes this before it reaches the file system.
+   */
+  static isPlainFileName(name){
+    return typeof name === 'string'
+        && name.length > 0
+        && name.charAt(0) !== '.'
+        && /[\/\\\0]/.test(name) === false
+        && name.includes('..') === false;
+  }
+
+  static isFileInFolder(folderPath, name){
+    if (typeof folderPath !== 'string' || DataConnectorLocalFiles.isPlainFileName(name) !== true){
+      return false;
+    }
+    try{
+      return fs.statSync(path.join(folderPath, name)).isFile();
+    } catch(e){
+      return false;
+    }
+  }
+
+  /**
+   * Says why a list of files from a request is refused, as { status, error },
+   * or returns undefined when every entry names a file that already exists in
+   * the data directory. Nothing is read or written here.
+   */
+  checkFilesList(filesListArr){
+    if (Array.isArray(filesListArr) !== true){
+      return {status: 400, error: 'The body must be a list of { fileName, fileStr }.'};
+    }
+    for (const fileData of filesListArr){
+      const fileName = fileData !== null && typeof fileData === 'object' ? fileData.fileName : undefined;
+      if (DataConnectorLocalFiles.isPlainFileName(fileName) !== true){
+        return {status: 400, error: 'fileName must be a plain file name, with no folder.'};
+      }
+      if (DataConnectorLocalFiles.isFileInFolder(_dataPath, fileName) !== true){
+        return {status: 400, error: 'fileName must be a file that already exists in the data directory.'};
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Says why a snapshot id from a request is refused, as { status, error },
+   * or returns undefined when it names a file in the snapshots directory.
+   */
+  checkSnapshotId(snapshotId){
+    if (DataConnectorLocalFiles.isPlainFileName(snapshotId) !== true){
+      return {status: 400, error: 'The snapshot id must be a plain file name, with no folder.'};
+    }
+    if (DataConnectorLocalFiles.isFileInFolder(_snapshotDir, snapshotId) !== true){
+      return {status: 404, error: 'There is no saved version with that id.'};
+    }
+    return undefined;
+  }
+
   static async readFile(fileLoc, options={encoding:'utf-8'}){
     try{
       return await fse.readFile(fileLoc, options);
@@ -335,6 +394,9 @@ class DataConnectorLocalFiles extends DataConnector {
   }
 
   async getDataBySnapshotId(snapshotId){
+    if (this.checkSnapshotId(snapshotId) !== undefined){
+      return false;
+    }
     const snapshotLoc = `${_snapshotDir}${snapshotId}`;
     try {
       return await DataConnectorLocalFiles.readFile(snapshotLoc)
@@ -348,12 +410,25 @@ class DataConnectorLocalFiles extends DataConnector {
   async revertDataToSnapshot(snapshotId, dataFileName, dataPath=_dataPath){
 
     let updateData, snapshotStr;
+    // The id comes from a request. It has to name a saved version that
+    // exists, and the data file it goes back to has to be a plain name too.
+    if (this.checkSnapshotId(snapshotId) !== undefined){
+      return {rendered:false};
+    }
     const mainFileName = dataFileName || DataConnectorLocalFiles.getMainFileName(snapshotId);
+    if (DataConnectorLocalFiles.isPlainFileName(mainFileName) !== true){
+      return {rendered:false};
+    }
     const snapshotLoc = `${_snapshotDir}${snapshotId}`;
     try {
       snapshotStr = await DataConnectorLocalFiles.readFile(snapshotLoc)
     } catch(e){
       console.log("ERR: revertDataToSnapshot:snapshotStr ",e);
+    }
+
+    // A saved version that could not be read is not written over the data file.
+    if (typeof snapshotStr !== 'string'){
+      return {rendered:false};
     }
 
     try {
@@ -404,10 +479,20 @@ class DataConnectorLocalFiles extends DataConnector {
 
   async updateMultipleSnapshotsAndData(filesListArr){
     const filesUpdated = []
+
+    // Every name is checked before the first file is touched: a list with one
+    // refused name writes nothing and makes no saved version.
+    const refusal = this.checkFilesList(filesListArr);
+    if (refusal !== undefined){
+      return {rendered:false, filesUpdated, error:refusal.error};
+    }
+
     try{
       for (const fileData of filesListArr) {
-        const {dataDirectory, fileName, fileStr} = fileData;
-        let fileDataDirectory = dataDirectory !== undefined ? StringUtils.conformTrailingSlash(dataDirectory) : StringUtils.conformTrailingSlash(_dataPath);
+        // The folder is always this server's own data path. A dataDirectory
+        // in the request is not read: the request does not choose the folder.
+        const {fileName, fileStr} = fileData;
+        const fileDataDirectory = StringUtils.conformTrailingSlash(_dataPath);
         const {readFile} = await this.createDataSnapshot(fileDataDirectory, fileName);
         //const fileToSend = DataConnectorLocalFiles.mergeDataUpdate(fileStr, readFile);
         const updateData =   await this.updateData(fileDataDirectory, fileName, fileStr, readFile);

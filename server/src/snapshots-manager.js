@@ -33,6 +33,16 @@ class SnapshotsManager {
 
   }
 
+  // Each of the two checks returns undefined when a request's names can be
+  // used, or { status, error } saying why they are refused.
+  checkFilesList(filesListArr){
+    return _dataConnector.checkFilesList(filesListArr);
+  }
+
+  checkSnapshotId(snapshotId){
+    return _dataConnector.checkSnapshotId(snapshotId);
+  }
+
   async getSnapshotDataById(snapshotId){
     try{
       return await _dataConnector.getDataBySnapshotId(snapshotId);

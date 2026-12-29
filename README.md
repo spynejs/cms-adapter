@@ -133,6 +133,31 @@ This ensures:
 
 ---
 
+### 5. Writes only from a local page
+
+The CMS app server writes files on your machine, so it takes a save
+(`POST /update`) only from a page served from this machine: the request's
+`Origin` must be `localhost`, `127.0.0.1`, `[::1]` or a name ending in
+`.localhost`, on any port, over http or https. A request from any other
+origin, or with no `Origin`, is answered `403` and nothing is written.
+
+If you serve the dev page from another host name, add its full origin to the
+`SPYNE_CMS_ALLOWED_ORIGINS` environment variable, a comma-separated list:
+
+```
+SPYNE_CMS_ALLOWED_ORIGINS=http://myapp.test:8080 npm start
+```
+
+A save names a file that already exists in the app's data directory. The
+request cannot choose another folder, and a `fileName` with a path in it is
+answered `400`. Putting a saved version back (`GET /revert/<id>`) is refused
+when a browser sends it from another site, or to this server under a name that
+is not one of the local names above. The app server answers cross-origin
+requests (CORS), its `/mock/*` paths included, for the same origins only. The
+registry server is not changed by any of this.
+
+---
+
 ## Mock API support
 
 The CMS Adapter includes support for **mock API paths** to enable local testing of application fetch calls.

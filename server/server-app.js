@@ -17,6 +17,7 @@ const mustacheExpress = require('mustache-express');
 const {SnapshotsManager} = require('./src/snapshots-manager');
 const {SnapshotsContainerView} = require('./dom-renders/snapshots-container-view');
 const {mountMockEndpoint} = require('./src/utils/mock-endpoint');
+const {corsOrigin, requireAllowedOrigin, refuseCrossSite} = require('./src/utils/local-origin');
 //cms.log("RAMDA TEST IS ");
 
 let _app = express();
@@ -42,7 +43,9 @@ class ServerApp{
      _dataDirectory = serverOptions.dataDirectory || _dataDirectory;
 
      _app.use(bodyParser.raw(_serverOptions));
-     _app.use(cors());
+     // Only a page on this machine, or an origin added through
+     // SPYNE_CMS_ALLOWED_ORIGINS, is answered with CORS headers.
+     _app.use(cors({origin: corsOrigin}));
    // _app.set('view engine', 'ejs');
 
     _app.engine('mustache', mustacheExpress());
@@ -72,8 +75,10 @@ class ServerApp{
     });
     _app.get("/", this.appGetAdminPage);
     _app.get("/snapshot/:snapshotId", this.appGetSnapshotData);
-    _app.get("/revert/:snapshotId", this.appPostRevertDataBySnapshotId);
-    _app.post('/update', this.appPostUpdateDataFiles);
+    // The two routes that write. A save needs the Origin of an allowed page;
+    // a revert is a GET, so it turns away what a browser sends from another site.
+    _app.get("/revert/:snapshotId", refuseCrossSite, this.appPostRevertDataBySnapshotId);
+    _app.post('/update', requireAllowedOrigin, this.appPostUpdateDataFiles);
 
     mountMockEndpoint(_app);
 
@@ -109,19 +114,38 @@ class ServerApp{
       const bufferBody = body.toString('utf8');
       const bodyJSON = JSON.parse(bufferBody);
       //console.log("buffer body is ",_dataDirectory,bodyJSON);
+
+      // Each fileName has to be a file that is already in the data directory.
+      // A list with a name that is not is refused before anything is written.
+      const refusal = _snapshotsManager.checkFilesList(bodyJSON);
+      if (refusal !== undefined){
+        res.status(refusal.status).json({updated: false, error: refusal.error});
+        return;
+      }
+
+      let filesResult;
       try{
-        await _snapshotsManager.updateFiles(bodyJSON);
+        filesResult = await _snapshotsManager.updateFiles(bodyJSON);
 
       } catch(e){
         console.log("snapshot in server app went awry")
       }
 
-
+      // The data connector makes the same check before it writes, and says so
+      // when it refuses: that is never answered as an update.
+      if (filesResult !== undefined && filesResult.rendered === false){
+        res.status(400).json({updated: false, error: filesResult.error});
+        return;
+      }
 
        res.status(200).json({updated: true })
 
     } catch(e){
       console.log("ERROR ON POST BODY ",e);
+      // A body that cannot be read as JSON used to get no answer at all.
+      if (res.headersSent !== true){
+        res.status(400).json({updated: false, error: 'The body must be JSON, sent as text/plain.'});
+      }
     }
 
   }
@@ -130,9 +154,17 @@ class ServerApp{
   async appPostRevertDataBySnapshotId(req, res){
     const {snapshotId} = req.params;
     let msg = 'not updated';
+
+    // The id has to name a saved version; one with a folder in it is refused.
+    const refusal = _snapshotsManager.checkSnapshotId(snapshotId);
+    if (refusal !== undefined){
+      res.status(refusal.status).json({msg, error: refusal.error});
+      return;
+    }
+
     try{
-       await _snapshotsManager.revertMainFile(snapshotId);
-      msg =  'updated';
+       const revertResult = await _snapshotsManager.revertMainFile(snapshotId);
+      msg = revertResult !== undefined && revertResult.rendered === false ? 'not updated' : 'updated';
     } catch(e){
       msg = "error while updating";
     }
@@ -142,6 +174,14 @@ class ServerApp{
 
   async appGetSnapshotData(req, res){
     const {snapshotId} = req.params
+
+    // The id has to name a saved version; one with a folder in it is refused.
+    const refusal = _snapshotsManager.checkSnapshotId(snapshotId);
+    if (refusal !== undefined){
+      res.status(refusal.status).json({error: refusal.error});
+      return;
+    }
+
     try{
       const snapshotData = await _snapshotsManager.getSnapshotDataById(snapshotId);
       const jsonObj = JSON.parse(snapshotData, null, 8);
