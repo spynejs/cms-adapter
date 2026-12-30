@@ -177,6 +177,71 @@ registry's page cannot be shown inside another page.
 
 ---
 
+## Security
+
+While `npm start` is running, the adapter runs two small web servers on your
+machine: the CMS app server, which saves edits to your data files, and the
+registry on port `52931`, which holds your sign-in and the list of your apps.
+Neither is part of a built site.
+
+A server on `localhost` can be reached by any page open in your browser, not
+only by your own dev page: a page on any website can make the browser send a
+request to `http://localhost:52931`. So both servers check where a request
+comes from before they answer it.
+
+### What the servers trust
+
+- **A page on this machine.** A browser states the page a request comes from
+  in the `Origin` header, and a page cannot change that header. The origin
+  must be `localhost`, `127.0.0.1` or `[::1]`, on any port, or one you listed
+  in `SPYNE_CMS_ALLOWED_ORIGINS`.
+- **A request sent to this machine under a local name.** The registry
+  refuses a request that arrives under any other host name, and the CMS app
+  server refuses to put a saved version back for one. This stops a domain
+  that somebody pointed at `127.0.0.1`.
+- **spynejs.com, for sign-in only.** The registry's `/auth/callback` takes a
+  `POST` from `https://spynejs.com`, and stores the sign-in only after the
+  token's signature passes a check against the spynejs.com public key.
+- **A tool on this machine that sends no `Origin`,** such as `curl`. It can
+  read from the registry and post JSON to it. A save to the CMS app server
+  always needs a local `Origin`.
+
+Any other request is answered `403`. The exact rules are in
+[Writes only from a local page](#5-writes-only-from-a-local-page) and
+[The registry answers local pages only](#6-the-registry-answers-local-pages-only).
+
+### What they do not protect against
+
+- **Software already running on your machine,** and other pages served from
+  `localhost`. Both are trusted.
+- **Reading saved versions through a domain pointed at `127.0.0.1`.** The
+  CMS app server's page of saved versions does not check the host name yet.
+  Such a page can read saved copies of your data files. It cannot save.
+- **A changed `host` option.** Both servers listen on `localhost` by default,
+  so another computer cannot reach them. If you make them listen on a network
+  address, a program on that network can state any `Origin` it likes, and the
+  checks above no longer hold.
+
+### Fixed in 0.1.8
+
+Versions 0.1.7 and earlier made none of these checks. While a dev server was
+running, a page on another website could:
+
+- save a file through the CMS app server, in a folder that the request named;
+- read the sign-in and the list of apps from the registry, clear the sign-in,
+  and store a code value that the CMS runs in the dev page.
+
+No use of this is known. Update with:
+
+```
+npm update @spynejs/cms-adapter
+```
+
+A deployed site was never affected. The adapter and the CMS are development
+tools, and neither is in a production build.
+
+---
+
 ## Mock API support
 
 The CMS Adapter includes support for **mock API paths** to enable local testing of application fetch calls.
