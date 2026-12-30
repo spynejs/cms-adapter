@@ -146,11 +146,13 @@ async function getPublicKey() {
  * plugin's job (authLocal$AddEdetMethod).
  */
 async function authCallbackHandler(req, res) {
-  //let token = req.query.token || (req.body && req.body.token);
-  let token = req.body?.token || req.query?.token;
+  // The token comes in the body of a POST, never in the address. Every
+  // refusal is plain text with fixed words: nothing from the request is
+  // written into a page on the registry's own origin.
+  let token = req.body?.token;
 
 
-  if (!token) return res.status(400).send("Missing token");
+  if (typeof token !== "string" || token === "") return res.status(400).type("text/plain").send("Missing token");
 
   try {
     //console.log("TOKEN RAW (first 120):", token.slice(0, 120));
@@ -181,7 +183,7 @@ async function authCallbackHandler(req, res) {
         token = zlib.gunzipSync(buf).toString("utf8");
       } catch (gzipErr) {
         console.error("❌ Gunzip failed:", gzipErr.message);
-        return res.status(400).send("Invalid gzip token data.");
+        return res.status(400).type("text/plain").send("Invalid gzip token data.");
       }
     } else {
       // No gzip magic bytes: the decoded buffer is treated as a base64-wrapped
@@ -203,7 +205,7 @@ async function authCallbackHandler(req, res) {
     // --- Step 5: Validate payload ---
     if (!validatePayload(payload)) {
       console.error("❌ Invalid payload structure:", payload);
-      return res.status(400).send("Invalid token payload.");
+      return res.status(400).type("text/plain").send("Invalid token payload.");
     }
 
 
@@ -233,7 +235,7 @@ async function authCallbackHandler(req, res) {
 
   } catch (err) {
     console.error("authCallbackHandler error:", err);
-    return res.status(401).send(`Authentication failed: ${err.message}`);
+    return res.status(401).type("text/plain").send("Authentication failed.");
   }
 }
 

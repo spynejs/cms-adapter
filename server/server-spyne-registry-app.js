@@ -21,6 +21,7 @@ const {
 const registryAuth = require("./src/utils/registry-auth");
 
 const { verifySpyneAuthToken } = require('./src/utils/server-spyne-auth-verify');
+const { registryCorsOptions, guardRegistryRequest } = require('./src/utils/local-origin');
 
 const DEFAULT_HOST = 'localhost';
 const DEFAULT_PORT = 52931;
@@ -30,6 +31,17 @@ let _registryHost = DEFAULT_HOST;
 const PKG_VERSION = require('../package.json').version;
 const STARTED_AT = Date.now();
 const REGISTRY_HEALTH_TIMEOUT_MS = 750;
+
+// The registry file keeps each app under the full path of its folder, beside
+// the user block and other keys of its own. A dir from a request has to be
+// such a path, so a request can never name "user", "__proto__" or any other
+// key that is not an app.
+const NOT_AN_APP_DIR = 'dir must be the full path of an app folder.';
+const isAppDir = (dir) => typeof dir === 'string' && dir.length <= 4096 && path.isAbsolute(dir);
+const isServiceType = (type) =>
+  typeof type === 'string' && /^[a-z][a-z0-9_-]{0,31}$/i.test(type) && ['constructor', 'prototype'].includes(type) === false;
+const isPort = (port) => Number.isInteger(port) && port >= 1 && port <= 65535;
+const isHostName = (host) => typeof host === 'string' && /^[a-z0-9.:\[\]_-]{1,255}$/i.test(host);
 
 class ServerSpyneRegistryApp {
   constructor(serverOptions = {}, autoStart = false) {
@@ -43,13 +55,29 @@ class ServerSpyneRegistryApp {
     // -------------------------------
     //  Express / Middleware setup
     // -------------------------------
+    // The registry answers pages on this machine, and spynejs.com at
+    // /auth/callback only, where sign-in comes back with a signed token. The
+    // checks run before a body is read, so a refused request costs nothing.
+    this.app.use((req, res, next) => {
+      // An answer is read as the type it states, never guessed: a JSON answer
+      // is not run as a script by a page on another site.
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      // The registry's page is never shown inside another page, so a page on
+      // another site cannot lay it under something else to be clicked.
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+      next();
+    });
+    this.app.use(cors(registryCorsOptions));
+    this.app.use(guardRegistryRequest);
+
     this.app.use(express.json({ limit: '25mb' }));
     this.app.use(express.urlencoded({ extended: false, limit: '25mb' }));
-    this.app.use(cors());
 
     this.app.use(bodyParser.json({ limit: "2mb" }));
     this.app.use(bodyParser.urlencoded({ extended: true, limit: "2mb" }));
-    this.app.get("/auth/callback", authCallbackHandler);
+    // Sign-in is a POST of JSON only. A token in an address would be taken
+    // from any link, redirect or image that points here.
     this.app.post("/auth/callback", authCallbackHandler);
     this.app.get("/auth/status", authStatusHandler);
 
@@ -369,6 +397,7 @@ class ServerSpyneRegistryApp {
       this.registry.registry = this.registry._readRegistryFile();
       const dir = req.query.dir;
       if (!dir) return res.status(400).json({ error: "Missing ?dir parameter" });
+      if (!isAppDir(dir)) return res.status(400).json({ error: NOT_AN_APP_DIR });
 
       // Liveness on read: only serve services whose adapter process still
       // answers its port. A dead entry misleads clients into a dead data
@@ -459,17 +488,29 @@ class ServerSpyneRegistryApp {
 
 
   registerEntry(req, res) {
-    const { dir, host, port, type = 'cms' } = req.body;
+    const { dir, host, port, type = 'cms' } = req.body || {};
     if (!dir || !port) {
       return res.status(400).json({ error: 'Missing dir/port' });
     }
+    // What is registered is a service of an app folder. The names come from
+    // the request, and each is used as a key of the registry file.
+    if (!isAppDir(dir)) return res.status(400).json({ error: NOT_AN_APP_DIR });
+    if (!isServiceType(type)) return res.status(400).json({ error: 'type must be a plain word, such as cms.' });
+    if (!isPort(port)) return res.status(400).json({ error: 'port must be a number from 1 to 65535.' });
+    if (host !== undefined && !isHostName(host)) return res.status(400).json({ error: 'host must be a host name.' });
+    // The file may have changed since this server last read it: a sign-in,
+    // a sign-out, another app's dev server. What is written back starts from
+    // the file as it is now.
+    this.registry.registry = this.registry._readRegistryFile();
     this.registry.registerService(dir, host, port, type);
     res.json({ ok: true });
   }
 
   deleteEntry(req, res) {
-    const dir = req.body.dir || req.query.dir;
+    const dir = (req.body && req.body.dir) || req.query.dir;
     if (!dir) return res.status(400).json({ error: 'Missing dir parameter' });
+    if (!isAppDir(dir)) return res.status(400).json({ error: NOT_AN_APP_DIR });
+    this.registry.registry = this.registry._readRegistryFile();
     this.registry.delete(dir);
     res.json({ ok: true });
   }

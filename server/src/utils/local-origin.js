@@ -7,7 +7,12 @@
  * machine:
  *
  *   http or https, any port, and a host of
- *   localhost, 127.0.0.1, [::1], or a name ending in .localhost
+ *   localhost, 127.0.0.1 or [::1]
+ *
+ * A name ending in .localhost is not on the list. Chrome and Firefox send
+ * such a name to this machine themselves, but Safari asks the system, and
+ * macOS passes the name on to DNS: on a network that answers it, a page at
+ * http://anything.localhost is not a page on this machine.
  *
  * A developer who serves the dev page from another host name adds its full
  * origin to the SPYNE_CMS_ALLOWED_ORIGINS environment variable, a
@@ -17,7 +22,6 @@
  */
 
 const LOCAL_HOST_NAMES = ['localhost', '127.0.0.1', '[::1]'];
-const LOCAL_HOST_SUFFIX = '.localhost';
 
 const REFUSED_ORIGIN_MESSAGE =
   'This server takes writes only from a page on this computer (localhost). ' +
@@ -48,8 +52,7 @@ function parseOrigin(origin) {
   return isWebProtocol(url) && url.origin === origin ? url : null;
 }
 
-const isLocalHostName = (hostname) =>
-  LOCAL_HOST_NAMES.includes(hostname) || hostname.endsWith(LOCAL_HOST_SUFFIX);
+const isLocalHostName = (hostname) => LOCAL_HOST_NAMES.includes(hostname);
 
 function isLocalOrigin(origin) {
   const url = parseOrigin(origin);
@@ -120,13 +123,14 @@ function isAllowedHost(host) {
 const _refusedOriginsLogged = new Set();
 const MAX_REFUSED_ORIGINS_LOGGED = 20;
 
-function logRefusedOrigin(origin) {
+function logRefusedOrigin(origin, what = 'a write', message = REFUSED_ORIGIN_MESSAGE) {
   const label = origin === undefined ? 'a request with no Origin header' : JSON.stringify(String(origin).slice(0, 200));
-  if (_refusedOriginsLogged.has(label) || _refusedOriginsLogged.size >= MAX_REFUSED_ORIGINS_LOGGED) {
+  const key = `${what} ${label}`;
+  if (_refusedOriginsLogged.has(key) || _refusedOriginsLogged.size >= MAX_REFUSED_ORIGINS_LOGGED) {
     return;
   }
-  _refusedOriginsLogged.add(label);
-  console.warn(`SpyneJS CMS: refused a write from ${label}. ${REFUSED_ORIGIN_MESSAGE}`);
+  _refusedOriginsLogged.add(key);
+  console.warn(`SpyneJS CMS: refused ${what} from ${label}. ${message}`);
 }
 
 /**
@@ -175,6 +179,113 @@ function refuseCrossSite(req, res, next) {
   next();
 }
 
+// ────────────────────────────────────────────────
+//  The registry server (port 52931)
+// ────────────────────────────────────────────────
+//
+// The registry holds the developer's sign-in and the list of their apps, and
+// every dev page on the machine asks it which CMS server is theirs. It answers
+// pages on this machine and nothing else, with one exception: sign-in comes
+// back from spynejs.com, which posts a signed token to /auth/callback.
+
+const REFUSED_REGISTRY_ORIGIN_MESSAGE =
+  'The Spyne Registry answers only pages on this computer (localhost). ' +
+  'Another dev address is allowed by listing its origin in SPYNE_CMS_ALLOWED_ORIGINS, ' +
+  'in the environment of the dev server that runs the registry.';
+
+const REFUSED_HOST_MESSAGE =
+  'The Spyne Registry answers only requests sent to it as localhost.';
+
+const REFUSED_NOT_JSON_MESSAGE =
+  'This address takes a POST only as application/json.';
+
+const REFUSED_REGISTRY_CROSS_SITE_MESSAGE =
+  'The Spyne Registry does not answer a request that a page on another site made.';
+
+// The pages that sign-in comes back from. /auth/callback is the only address
+// that answers them, and the token they post is checked against the
+// spynejs.com public key before anything is stored.
+const SIGN_IN_ORIGINS = ['https://spynejs.com', 'https://www.spynejs.com'];
+const SIGN_IN_PATH = '/auth/callback';
+const MOCK_PATH_START = '/mock/';
+
+// Express matches a path without regard to case or to one trailing slash, so
+// the same is done here before a path is compared.
+const normalizedPath = (req) => String(req.path || '').toLowerCase().replace(/\/+$/, '');
+
+const isSignInRequest = (req) => normalizedPath(req) === SIGN_IN_PATH;
+const isMockRequest = (req) => `${normalizedPath(req)}/`.startsWith(MOCK_PATH_START);
+
+/**
+ * Whether the registry answers this origin for this request: an allowed
+ * origin anywhere, and a sign-in origin at /auth/callback only.
+ */
+function isRegistryOriginAllowed(req, origin) {
+  if (isAllowedOrigin(origin)) {
+    return true;
+  }
+  return isSignInRequest(req) && SIGN_IN_ORIGINS.includes(origin);
+}
+
+/**
+ * For the cors package, in its per-request form: CORS headers and an approved
+ * preflight go only to an origin the registry answers for that address.
+ */
+function registryCorsOptions(req, callback) {
+  callback(null, { origin: isRegistryOriginAllowed(req, req.headers.origin) });
+}
+
+/**
+ * Express middleware for every address of the registry. Refused, with 403:
+ *
+ *  - a request sent to the registry under a name that is not local (see
+ *    isAllowedHost);
+ *  - a request whose Origin is not one the registry answers. A browser adds
+ *    Origin to every request a page makes to another origin with fetch, and to
+ *    every POST it sends to another origin, so this covers a page on another
+ *    site. A request with no Origin, such as a tool on this machine or a page
+ *    typed into the address bar, goes through;
+ *  - a request with no Origin that the browser marks as made from another
+ *    site (Sec-Fetch-Site: cross-site): an image, script or frame on that
+ *    site, or its fetch in no-cors mode, none of which send Origin with a GET.
+ *    A link on another site that opens one of the registry's pages in the tab
+ *    is let through, because that site cannot read the page. A link to the
+ *    sign-in address finds nothing there: sign-in is a POST only;
+ *  - a POST that is not application/json, /mock/ aside. A page on another
+ *    site can send a form or plain text without asking first, but not JSON,
+ *    and the answer to its asking is the refusal above. This closes the
+ *    addresses that write for a browser that leaves Origin off a form's POST.
+ */
+function guardRegistryRequest(req, res, next) {
+  const { origin, host } = req.headers;
+
+  if (isAllowedHost(host) !== true) {
+    res.status(403).json({ ok: false, error: REFUSED_HOST_MESSAGE });
+    return;
+  }
+
+  if (origin !== undefined && isRegistryOriginAllowed(req, origin) !== true) {
+    logRefusedOrigin(origin, 'a request to the registry', REFUSED_REGISTRY_ORIGIN_MESSAGE);
+    res.status(403).json({ ok: false, error: REFUSED_REGISTRY_ORIGIN_MESSAGE });
+    return;
+  }
+
+  const isLinkToAPage = req.headers['sec-fetch-dest'] === 'document';
+  if (origin === undefined && req.headers['sec-fetch-site'] === 'cross-site' && isLinkToAPage !== true) {
+    res.status(403).json({ ok: false, error: REFUSED_REGISTRY_CROSS_SITE_MESSAGE });
+    return;
+  }
+
+  const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  const mustBeJson = req.method === 'POST' && isMockRequest(req) !== true;
+  if (mustBeJson && contentType !== 'application/json') {
+    res.status(403).json({ ok: false, error: REFUSED_NOT_JSON_MESSAGE });
+    return;
+  }
+
+  next();
+}
+
 module.exports = {
   isLocalOrigin,
   isAllowedOrigin,
@@ -182,5 +293,9 @@ module.exports = {
   getAddedOrigins,
   corsOrigin,
   requireAllowedOrigin,
-  refuseCrossSite
+  refuseCrossSite,
+  SIGN_IN_ORIGINS,
+  isRegistryOriginAllowed,
+  registryCorsOptions,
+  guardRegistryRequest
 };

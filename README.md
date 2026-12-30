@@ -137,12 +137,13 @@ This ensures:
 
 The CMS app server writes files on your machine, so it takes a save
 (`POST /update`) only from a page served from this machine: the request's
-`Origin` must be `localhost`, `127.0.0.1`, `[::1]` or a name ending in
-`.localhost`, on any port, over http or https. A request from any other
-origin, or with no `Origin`, is answered `403` and nothing is written.
+`Origin` must be `localhost`, `127.0.0.1` or `[::1]`, on any port, over http
+or https. A request from any other origin, or with no `Origin`, is answered
+`403` and nothing is written.
 
-If you serve the dev page from another host name, add its full origin to the
-`SPYNE_CMS_ALLOWED_ORIGINS` environment variable, a comma-separated list:
+If you serve the dev page from another host name, a name ending in
+`.localhost` included, add its full origin to the `SPYNE_CMS_ALLOWED_ORIGINS`
+environment variable, a comma-separated list:
 
 ```
 SPYNE_CMS_ALLOWED_ORIGINS=http://myapp.test:8080 npm start
@@ -153,8 +154,26 @@ request cannot choose another folder, and a `fileName` with a path in it is
 answered `400`. Putting a saved version back (`GET /revert/<id>`) is refused
 when a browser sends it from another site, or to this server under a name that
 is not one of the local names above. The app server answers cross-origin
-requests (CORS), its `/mock/*` paths included, for the same origins only. The
-registry server is not changed by any of this.
+requests (CORS), its `/mock/*` paths included, for the same origins only.
+
+### 6. The registry answers local pages only
+
+The registry server (port `52931`) holds your sign-in and the list of your
+apps, so it answers the same origins as above and no others, on every path,
+`/mock/*` included. A request from another origin, or one sent to the registry
+under a host name that is not local, is answered `403`. A request with no
+`Origin`, such as `curl` or a page typed into the address bar, is answered,
+unless a browser marks it as made by a page on another site.
+
+Sign-in is the one exception. It comes back from `https://spynejs.com`, which
+posts a signed token as JSON to `/auth/callback`: that path, and only that
+path, also answers `https://spynejs.com`, and the token is checked against the
+spynejs.com public key before anything is stored. A token in the address
+(`GET /auth/callback?token=`) is no longer taken.
+
+A `POST` to the registry is taken as `application/json` only, `/mock/*` aside.
+An app is registered and removed by the full path of its folder. The
+registry's page cannot be shown inside another page.
 
 ---
 

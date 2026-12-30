@@ -249,6 +249,7 @@ const REFUSED_ORIGINS = [
   ['http://localhost@example.com', 'localhost as a user name'],
   ['http://localhost:8080/', 'an origin with a path'],
   ['http://192.168.1.20:8080', 'an address on the local network'],
+  ['http://app.localhost:3000', 'a name ending in .localhost, which not every browser keeps on this machine'],
   ['file://', 'a file address'],
 ];
 
@@ -273,7 +274,6 @@ const ACCEPTED_ORIGINS = [
   'http://localhost',
   'http://127.0.0.1:8080',
   'http://[::1]:8080',
-  'http://app.localhost:3000',
   'https://localhost:8443',
 ];
 
@@ -503,7 +503,7 @@ for (const [headers, label] of REFUSED_REVERTS) {
 // A page on another site can address this machine by a name the browser does
 // not treat as local. Such a request carries neither Sec-Fetch-Site nor
 // Origin; the Host header is the only sign of it.
-for (const name of ['0.0.0.0', 'attacker.example', 'localhost.example.com']) {
+for (const name of ['0.0.0.0', 'attacker.example', 'localhost.example.com', 'app.localhost']) {
   test(`/revert is refused with 403 when it was sent to this server as ${name}`, async () => {
     const { fileName, snapshotId } = await makeSavedVersion();
     const before = everythingOnDisk();
@@ -520,7 +520,7 @@ for (const name of ['0.0.0.0', 'attacker.example', 'localhost.example.com']) {
 test('/revert works when it was sent to this server under any of its local names', async () => {
   const { fileName, snapshotId } = await makeSavedVersion();
 
-  for (const name of ['localhost', '127.0.0.1', '[::1]', 'app.localhost']) {
+  for (const name of ['localhost', '127.0.0.1', '[::1]']) {
     fs.writeFileSync(path.join(dataDir, fileName), SAVED_OBJECT_TEXT);
 
     const res = await request({ url: `/revert/${snapshotId}`, headers: { Host: `${name}:${_port}` } });
