@@ -152,9 +152,10 @@ SPYNE_CMS_ALLOWED_ORIGINS=http://myapp.test:8080 npm start
 A save names a file that already exists in the app's data directory. The
 request cannot choose another folder, and a `fileName` with a path in it is
 answered `400`. Putting a saved version back (`GET /revert/<id>`) is refused
-when a browser sends it from another site, or to this server under a name that
-is not one of the local names above. The app server answers cross-origin
-requests (CORS), its `/mock/*` paths included, for the same origins only.
+when a browser sends it from another site. Every address of the app server
+refuses a request that was sent to it under a host name that is not one of the
+local names above. The app server answers cross-origin requests (CORS), its
+`/mock/*` paths included, for the same origins only.
 
 ### 6. The registry answers local pages only
 
@@ -195,10 +196,9 @@ comes from before they answer it.
   in the `Origin` header, and a page cannot change that header. The origin
   must be `localhost`, `127.0.0.1` or `[::1]`, on any port, or one you listed
   in `SPYNE_CMS_ALLOWED_ORIGINS`.
-- **A request sent to this machine under a local name.** The registry
-  refuses a request that arrives under any other host name, and the CMS app
-  server refuses to put a saved version back for one. This stops a domain
-  that somebody pointed at `127.0.0.1`.
+- **A request sent to this machine under a local name.** Both servers refuse
+  a request that arrives under any other host name. This stops a domain that
+  somebody pointed at `127.0.0.1`.
 - **spynejs.com, for sign-in only.** The registry's `/auth/callback` takes a
   `POST` from `https://spynejs.com`, and stores the sign-in only after the
   token's signature passes a check against the spynejs.com public key.
@@ -214,9 +214,6 @@ Any other request is answered `403`. The exact rules are in
 
 - **Software already running on your machine,** and other pages served from
   `localhost`. Both are trusted.
-- **Reading saved versions through a domain pointed at `127.0.0.1`.** The
-  CMS app server's page of saved versions does not check the host name yet.
-  Such a page can read saved copies of your data files. It cannot save.
 - **A changed `host` option.** Both servers listen on `localhost` by default,
   so another computer cannot reach them. If you make them listen on a network
   address, a program on that network can state any `Origin` it likes, and the

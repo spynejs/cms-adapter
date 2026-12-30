@@ -239,6 +239,18 @@ test('the server says once in the terminal why it refused an origin', async () =
   assert.match(lines[0].text, /SPYNE_CMS_ALLOWED_ORIGINS/);
 });
 
+test('the server says once in the terminal why it refused a host name', async () => {
+  const Host = `printed-once-host.example:${_port}`;
+
+  assert.equal((await request({ url: '/', headers: { Host } })).status, 403);
+  assert.equal((await request({ url: '/', headers: { Host } })).status, 403);
+
+  const lines = _printed.filter((p) => p.level === 'warn' && p.text.includes('printed-once-host.example'));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0].text, /sent to this server as/);
+  assert.match(lines[0].text, /SPYNE_CMS_ALLOWED_ORIGINS/);
+});
+
 const REFUSED_ORIGINS = [
   [NO_ORIGIN, 'no Origin header'],
   ['null', 'Origin: null'],
@@ -613,6 +625,87 @@ test('/snapshot returns a saved version, and refuses an id with .. or a path sep
 
   const missing = await request({ url: `/snapshot/${TAG}-never-saved_01-01-2026-0101.json` });
   assert.equal(missing.status, 404);
+});
+
+// ────────────────────────────────────────────────
+//  Every address: only a request sent to this server under a local name
+// ────────────────────────────────────────────────
+// A domain that somebody pointed at 127.0.0.1 makes its page, to the browser,
+// a page of this server, so that page could read whatever a GET returns.
+
+for (const name of ['attacker.example', '0.0.0.0', 'localhost.example.com', 'app.localhost']) {
+  test(`no address answers a request sent to this server as ${name}`, async () => {
+    const { fileName, snapshotId } = await makeSavedVersion();
+    const before = everythingOnDisk();
+    const Host = `${name}:${_port}`;
+
+    const requests = [
+      { url: '/' },
+      { url: `/snapshot/${snapshotId}` },
+      { url: `/revert/${snapshotId}` },
+      { url: '/css/main.css' },
+      { url: '/mock/contact', method: 'POST', headers: { 'Content-Type': 'application/json', Origin: LOCAL_ORIGIN }, body: '{"name":"Ada"}' },
+      { url: '/update', method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8', Origin: LOCAL_ORIGIN }, body: JSON.stringify([{ fileName, fileStr: { title: 'through another name' } }]) },
+      { url: '/update', method: 'OPTIONS', headers: { Origin: LOCAL_ORIGIN, 'Access-Control-Request-Method': 'POST' } },
+      { url: '/no-such-address' },
+    ];
+    for (const { headers = {}, ...rest } of requests) {
+      const res = await request({ ...rest, headers: { ...headers, Host } });
+      assert.equal(res.status, 403, `${rest.method || 'GET'} ${rest.url} was answered ${res.status}`);
+      assert.equal(res.text.includes(snapshotId), false, `${rest.url} named a saved version`);
+      assert.equal(res.text.includes('"title"'), false, `${rest.url} returned a saved version`);
+    }
+    assert.equal(readData(fileName), SAVED_OBJECT_TEXT, 'the file is unchanged');
+    assert.deepEqual(everythingOnDisk(), before);
+  });
+}
+
+test('every address still answers under each local name', async () => {
+  const { snapshotId } = await makeSavedVersion();
+
+  for (const name of ['localhost', '127.0.0.1', '[::1]', 'LOCALHOST']) {
+    const Host = `${name}:${_port}`;
+    const page = await request({ url: '/', headers: { Host } });
+    assert.equal(page.status, 200, name);
+    assert.ok(page.text.includes(snapshotId), `${name}: the page lists the saved version`);
+
+    const savedVersion = await request({ url: `/snapshot/${snapshotId}`, headers: { Host } });
+    assert.equal(savedVersion.status, 200, name);
+    assert.deepEqual(savedVersion.json, JSON.parse(SOURCE), name);
+
+    const mock = await request({ url: '/mock/contact', method: 'POST', headers: { Host, 'Content-Type': 'application/json', Origin: LOCAL_ORIGIN }, body: '{"name":"Ada"}' });
+    assert.equal(mock.status, 200, name);
+  }
+});
+
+test('a host name from SPYNE_CMS_ALLOWED_ORIGINS reaches the saved versions, and only while it is listed', async () => {
+  const { snapshotId } = await makeSavedVersion();
+  const read = () => request({ url: `/snapshot/${snapshotId}`, headers: { Host: `myapp.test:${_port}` } });
+
+  delete process.env.SPYNE_CMS_ALLOWED_ORIGINS;
+  assert.equal((await read()).status, 403);
+
+  try {
+    process.env.SPYNE_CMS_ALLOWED_ORIGINS = 'http://myapp.test:8080';
+    assert.equal((await read()).status, 200);
+    const other = await request({ url: `/snapshot/${snapshotId}`, headers: { Host: `other.test:${_port}` } });
+    assert.equal(other.status, 403, 'listing one name does not allow another');
+  } finally {
+    delete process.env.SPYNE_CMS_ALLOWED_ORIGINS;
+  }
+  assert.equal((await read()).status, 403);
+});
+
+test('a request under another name is refused before its body is read', async () => {
+  const Host = `attacker.example:${_port}`;
+  // A body in an encoding the server cannot read: the part of the server that
+  // reads bodies answers 415 for it. Refused first, the request gets 403.
+  const headers = { Origin: LOCAL_ORIGIN, 'Content-Type': 'text/plain', 'Content-Encoding': 'not-an-encoding' };
+
+  const local = await request({ url: '/update', method: 'POST', headers, body: 'x' });
+  assert.equal(local.status, 415);
+  const foreign = await request({ url: '/update', method: 'POST', headers: { ...headers, Host }, body: 'x' });
+  assert.equal(foreign.status, 403);
 });
 
 // ────────────────────────────────────────────────

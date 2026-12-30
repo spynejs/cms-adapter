@@ -17,7 +17,7 @@ const mustacheExpress = require('mustache-express');
 const {SnapshotsManager} = require('./src/snapshots-manager');
 const {SnapshotsContainerView} = require('./dom-renders/snapshots-container-view');
 const {mountMockEndpoint} = require('./src/utils/mock-endpoint');
-const {corsOrigin, requireAllowedOrigin, refuseCrossSite} = require('./src/utils/local-origin');
+const {corsOrigin, requireAllowedOrigin, refuseCrossSite, refuseForeignHost} = require('./src/utils/local-origin');
 //cms.log("RAMDA TEST IS ");
 
 let _app = express();
@@ -42,6 +42,9 @@ class ServerApp{
      _port =          serverOptions.port || _port;
      _dataDirectory = serverOptions.dataDirectory || _dataDirectory;
 
+     // First of all, before a body is read: every address of this server
+     // answers only a request that was sent to it under a local name.
+     _app.use(refuseForeignHost);
      _app.use(bodyParser.raw(_serverOptions));
      // Only a page on this machine, or an origin added through
      // SPYNE_CMS_ALLOWED_ORIGINS, is answered with CORS headers.

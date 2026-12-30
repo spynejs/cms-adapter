@@ -123,14 +123,25 @@ function isAllowedHost(host) {
 const _refusedOriginsLogged = new Set();
 const MAX_REFUSED_ORIGINS_LOGGED = 20;
 
-function logRefusedOrigin(origin, what = 'a write', message = REFUSED_ORIGIN_MESSAGE) {
-  const label = origin === undefined ? 'a request with no Origin header' : JSON.stringify(String(origin).slice(0, 200));
-  const key = `${what} ${label}`;
+const quoted = (text) => JSON.stringify(String(text).slice(0, 200));
+
+function logOnce(key, line) {
   if (_refusedOriginsLogged.has(key) || _refusedOriginsLogged.size >= MAX_REFUSED_ORIGINS_LOGGED) {
     return;
   }
   _refusedOriginsLogged.add(key);
-  console.warn(`SpyneJS CMS: refused ${what} from ${label}. ${message}`);
+  console.warn(line);
+}
+
+function logRefusedOrigin(origin, what = 'a write', message = REFUSED_ORIGIN_MESSAGE) {
+  const label = origin === undefined ? 'a request with no Origin header' : quoted(origin);
+  logOnce(`${what} ${label}`, `SpyneJS CMS: refused ${what} from ${label}. ${message}`);
+}
+
+// The same, for the name a request was sent to this server under.
+function logRefusedHost(host) {
+  const label = host === undefined ? 'no host name' : quoted(host);
+  logOnce(`host ${label}`, `SpyneJS CMS: refused a request sent to this server as ${label}. ${REFUSED_HOST_NAME_MESSAGE}`);
 }
 
 /**
@@ -177,6 +188,30 @@ function refuseCrossSite(req, res, next) {
     return;
   }
   next();
+}
+
+const REFUSED_HOST_NAME_MESSAGE =
+  'This server answers only requests sent to it as localhost. ' +
+  'Another dev address is allowed by listing its origin in SPYNE_CMS_ALLOWED_ORIGINS.';
+
+/**
+ * Express middleware for every address of the CMS app server. A request sent
+ * to this server under a name that is not allowed (see isAllowedHost) is
+ * refused, whatever it asks for: the page of saved versions and the saved
+ * versions themselves, a save, a revert, a static file, /mock/.
+ *
+ * A page served from a domain that was pointed at 127.0.0.1 is, to the
+ * browser, a page of this server: it could read whatever a GET returns. The
+ * name in Host is the one sign that the request was not meant for localhost.
+ */
+function refuseForeignHost(req, res, next) {
+  const { host } = req.headers;
+  if (isAllowedHost(host) === true) {
+    next();
+    return;
+  }
+  logRefusedHost(host);
+  res.status(403).json({ updated: false, error: REFUSED_HOST_NAME_MESSAGE });
 }
 
 // ────────────────────────────────────────────────
@@ -294,6 +329,7 @@ module.exports = {
   corsOrigin,
   requireAllowedOrigin,
   refuseCrossSite,
+  refuseForeignHost,
   SIGN_IN_ORIGINS,
   isRegistryOriginAllowed,
   registryCorsOptions,
